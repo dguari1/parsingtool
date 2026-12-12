@@ -1,6 +1,7 @@
 // import { toHaveDescription, toHaveStyle } from "@testing-library/jest-dom/dist/matchers";
 import { Component, createRef, useState, useEffect, useMemo, useCallback } from "react";
 import { average} from "./utils";
+import { computePeaks, AbortError } from "./waveformPeaks";
 import  "./VideoSegmentation.css";
 
 // import TimelinePlugin from 'wavesurfer.js/src/plugin/timeline';
@@ -24,7 +25,8 @@ class VideoAudioParsing extends Component {
             rows : [],
             videoWidth : '50%',
             startTimerRegionKeyboard : null,
-            file_name : null
+            file_name : null,
+            waveformStatus : ''
         }
 
 
@@ -507,46 +509,45 @@ class VideoAudioParsing extends Component {
 
     fileUpload = (event) => {
         const file = event.target.files[0];
+        if (!file) return;
 
-        let reader = new FileReader();
-        reader.onload = (e) => {
-            this.videoRef.current.src = e.target.result;
-        }
+        // Give the video a direct link to the file on disk. The browser streams the
+        // video from disk, so the file is never fully loaded into memory.
+        if (this.videoObjectUrl) URL.revokeObjectURL(this.videoObjectUrl);
+        this.videoObjectUrl = URL.createObjectURL(file);
+        this.videoRef.current.poster = 'loading-gif3.gif';
+        this.videoRef.current.src = this.videoObjectUrl;
 
-        reader.onloadstart = (e) => {
-            this.videoRef.current.poster = 'loading-gif3.gif'
-            // this.loadingAnimation.current.style.display = 'block';
-            // this.videoRef.current.style.display = 'none';
-            this.loadButtonTag.current.disabled = true;
-            this.loadSegmentsTag.current.disabled = true;
-            
-        }
-        // reader.onprogress = function(event) {
-        //     if (event.lengthComputable) {
-        //         if (LoadingBarVisible)
-        //             ShowLoadingBar();
-        //         AddProgress();
-        //     }
-        // };
-        reader.onloadend = (e) => {
+        // Show an empty waveform at once, so the video and regions can be used now.
+        this.wavesurfer.current.load(this.videoRef.current, new Float32Array(2));
+        this.videoRef.current.setAttribute('controls', 'true');
+        this.setState({ file_name: file.name });
 
-            // this.videoRef.current.style.display = 'block';
-            // this.loadingAnimation.current.style.display = 'none';
-            
-            
-            this.wavesurfer.current.load(this.videoRef.current);
-            this.videoRef.current.setAttribute('controls', 'true');
-            this.loadButtonTag.current.disabled = false;
-            this.loadSegmentsTag.current.disabled = false;
-
+        // Build the real waveform in the background, a small piece of the file at a time.
+        const job = (this.waveformJob || 0) + 1;
+        this.waveformJob = job;
+        const isCancelled = () => this.waveformJob !== job || !this.wavesurfer.current;
+        const showPeaks = (peaks) => {
+            if (isCancelled()) return;
+            this.wavesurfer.current.backend.setPeaks(peaks);
+            this.wavesurfer.current.drawBuffer();
         };
-
-        reader.onerror = function(event) {
-            console.log(event.target.error);
-        };
-        reader.readAsDataURL(file);
-        this.setState({file_name : file.name})
-
+        this.setState({ waveformStatus: 'Building waveform...' });
+        computePeaks(file, { onUpdate: showPeaks, isCancelled })
+            .then((result) => {
+                if (isCancelled()) return;
+                if (result && result.peaks) {
+                    showPeaks(result.peaks);
+                    this.setState({ waveformStatus: '' });
+                } else {
+                    this.setState({ waveformStatus: result ? 'No audio in this video' : 'Waveform not available for this file' });
+                }
+            })
+            .catch((e) => {
+                if (e instanceof AbortError) return;
+                console.warn(e);
+                this.setState({ waveformStatus: 'Waveform not available for this file' });
+            });
     }
 
     fileUploadSegment = (event) => {
@@ -958,6 +959,9 @@ class VideoAudioParsing extends Component {
                 }}/>
           <div id="wave-timeline" ref={this.timelineRef} style = {{width: "75%",}}></div>
           <div id="wave-minimap" ref={this.minimapRef} style = {{width: "75%",}}></div>
+          {this.state.waveformStatus && (
+            <div style={{ width: "75%", margin: "auto", fontSize: "0.8em", color: "#777" }}>{this.state.waveformStatus}</div>
+          )}
         </div>
          
         <div className="slider">
